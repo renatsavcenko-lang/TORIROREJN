@@ -218,47 +218,25 @@ local okPatch, errPatch = pcall(function()
 	end
 
 	local UIS = game:GetService('UserInputService')
+	local RunService = game:GetService('RunService')
 	local plr = game:GetService('Players').LocalPlayer
 	local jumpCon
-
-	-- спринт: сначала внутренний ввод Roblox, при провале — keypress с отпусканием по фокусу
-	local VIM
-	pcall(function() VIM = game:GetService('VirtualInputManager') end)
-
-	local sprintOn, osMode = false, false
-	local sprintTask
-	local focusCons = {}
+	local sprintCon
+	local shiftCon
+	local sprintOn = false
 
 	local function humOf()
 		local char = plr.Character
 		return char and char:FindFirstChildOfClass('Humanoid')
 	end
 
-	local function pressShift()
-		if VIM and not osMode then
-			pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.LeftShift, false, game) end)
-		else
-			pcall(keypress, 0xA0)
-		end
-	end
-
-	local function releaseShift()
-		if VIM and not osMode then
-			pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.LeftShift, false, game) end)
-		else
-			pcall(keyrelease, 0xA0)
-		end
-	end
-
-	local function enableOsMode()
-		if osMode then return end
-		osMode = true
-		log('внутренний ввод не сработал — перехожу на keypress, Shift отпускается при потере фокуса')
-		table.insert(focusCons, UIS.WindowFocusReleased:Connect(releaseShift))
-		table.insert(focusCons, UIS.WindowFocused:Connect(function()
-			if sprintOn then pressShift() end
-		end))
-		pressShift()
+	local function forceSprint(sprint)
+		pcall(function()
+			if not sprint.isSprinting or not sprint.sprinting then
+				sprint:startSprinting()
+			end
+			sprint:setSpeed(sprint.RUN_SPEED or 20)
+		end)
 	end
 
 	cheats:CreateModule({
@@ -279,34 +257,44 @@ local okPatch, errPatch = pcall(function()
 
 	cheats:CreateModule({
 		Name = 'Speed',
-		Tooltip = 'Держит Shift за тебя — постоянный спринт, без скорости и без дёрганья FOV',
+		Tooltip = 'Постоянный спринт. Shift сбил — через 0.1с скорость возвращается сама',
 		Function = function(callback)
+			local sprint = getgenv().bedwars and getgenv().bedwars.SprintController
+			if not sprint then
+				log('SprintController не найден — Speed работает только в матче')
+				return
+			end
+
 			if callback then
 				sprintOn = true
-				local before = humOf() and humOf().WalkSpeed or 16
-				pressShift()
+				forceSprint(sprint)
 
-				task.delay(0.6, function()
-					if not sprintOn or osMode then return end
-					local hum = humOf()
-					if not hum or hum.WalkSpeed <= before then
-						enableOsMode()
-					end
+				-- каждый кадр держим скорость, что бы игра ни делала
+				sprintCon = RunService.RenderStepped:Connect(function()
+					if not sprintOn then return end
+					forceSprint(sprint)
 				end)
 
-				sprintTask = task.spawn(function()
-					while sprintOn do
-						task.wait(1.5)
-						if sprintOn then pressShift() end
-					end
+				-- Shift сбил спринт: возвращаем через 0.1 секунды, без меню и без переключений
+				shiftCon = UIS.InputBegan:Connect(function(input, gameProcessed)
+					if gameProcessed then return end
+					if input.KeyCode ~= Enum.KeyCode.LeftShift and input.KeyCode ~= Enum.KeyCode.RightShift then return end
+
+					task.delay(0.1, function()
+						if sprintOn then forceSprint(sprint) end
+					end)
 				end)
 			else
 				sprintOn = false
-				releaseShift()
-				for _, con in focusCons do
-					con:Disconnect()
+				if sprintCon then
+					sprintCon:Disconnect()
+					sprintCon = nil
 				end
-				table.clear(focusCons)
+				if shiftCon then
+					shiftCon:Disconnect()
+					shiftCon = nil
+				end
+				pcall(function() sprint:stopSprinting() end)
 			end
 		end
 	})
