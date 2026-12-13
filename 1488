@@ -1,0 +1,281 @@
+-- Vape для Solara: хуки + лоадер + чистка меню. Один запуск.
+local function log(...) print('[vape]', ...) end
+pcall(setthreadidentity, 8)
+pcall(setidentity, 8)
+
+shared.VapeDeveloper = nil
+shared.VapeIndependent = nil
+
+-- 1. HTTP только через request()
+local function httpGet(url)
+	local ok, res = pcall(function()
+		return request({ Url = url, Method = 'GET' })
+	end)
+	if ok and type(res) == 'table' then
+		if res.Success then return res.Body end
+		if res.StatusCode == 404 then return '404: Not Found' end
+		error(tostring(res.StatusCode) .. ' ' .. tostring(res.StatusMessage))
+	end
+	return game:HttpGet(url, true)
+end
+
+-- 2. Хуки
+local genv = getgenv and getgenv() or _G
+if not genv._vapeHttpHooked then
+	local okHooks, errHooks = pcall(function()
+		local http = game:GetService('HttpService')
+		local mt = getrawmetatable(game)
+		local oldIndex, oldNamecall = mt.__index, mt.__namecall
+		setreadonly(mt, false)
+
+		mt.__index = function(self, key)
+			if self == game and (key == 'HttpGet' or key == 'HttpGetAsync') then
+				return function(_, url) return httpGet(url) end
+			end
+			if self == http and key == 'GetAsync' then
+				return function(_, url) return httpGet(url) end
+			end
+			return oldIndex(self, key)
+		end
+
+		mt.__namecall = function(self, ...)
+			local method = getnamecallmethod()
+			if self == game and (method == 'HttpGet' or method == 'HttpGetAsync') then return httpGet(...) end
+			if self == http and method == 'GetAsync' then return httpGet(...) end
+			return oldNamecall(self, ...)
+		end
+
+		setreadonly(mt, true)
+	end)
+	log('хуки:', okHooks, errHooks)
+	if okHooks then genv._vapeHttpHooked = true end
+else
+	log('хуки уже стоят')
+end
+
+-- 3. Лоадер
+local function loadVape()
+	local isfile = isfile or function(file)
+		local suc, res = pcall(readfile, file)
+		return suc and res ~= nil and res ~= ''
+	end
+	local delfile = delfile or function(file) writefile(file, '') end
+
+	local function downloadFile(path, func)
+		if not isfile(path) then
+			local suc, res = pcall(function()
+				return httpGet('https://raw.githubusercontent.com/stxxv/VapeCompiled/'..readfile('newvape/profiles/commit.txt')..'/'..select(1, path:gsub('newvape/', '')))
+			end)
+			if not suc or res == '404: Not Found' then error(res) end
+			if path:find('.lua') then
+				res = '--This watermark is used to delete the file if its cached, remove it to make the file persist after vape updates.\n'..res
+			end
+			writefile(path, res)
+		end
+		return (func or readfile)(path)
+	end
+
+	local function wipeFolder(path)
+		if not isfolder(path) then return end
+		for _, file in listfiles(path) do
+			if file:find('loader') then continue end
+			if isfile(file) and select(1, readfile(file):find('--This watermark is used to delete the file if its cached, remove it to make the file persist after vape updates.')) == 1 then
+				delfile(file)
+			end
+		end
+	end
+
+	for _, folder in {'newvape', 'newvape/games', 'newvape/profiles', 'newvape/assets', 'newvape/libraries', 'newvape/guis'} do
+		if not isfolder(folder) then makefolder(folder) end
+	end
+
+	local _, subbed = pcall(function()
+		return httpGet('https://github.com/stxxv/VapeCompiled')
+	end)
+
+	local assetVer = '1'
+	local commit = subbed and subbed:find('currentOid')
+	commit = commit and subbed:sub(commit + 13, commit + 52) or nil
+	commit = commit and #commit == 40 and commit or 'main'
+
+	if commit == 'main' or (isfile('newvape/profiles/commit.txt') and readfile('newvape/profiles/commit.txt') or '') ~= commit then
+		wipeFolder('newvape')
+		wipeFolder('newvape/games')
+		wipeFolder('newvape/guis')
+		wipeFolder('newvape/libraries')
+		wipeFolder('newvape/libraries/bridgeduel/game')
+		wipeFolder('newvape/libraries/bedwars/game')
+		wipeFolder('newvape/libraries/bedwars/lobby')
+	end
+
+	if (isfile('newvape/profiles/asset.txt') and readfile('newvape/profiles/asset.txt') or '') ~= assetVer then
+		wipeFolder('newvape/assets')
+	end
+
+	writefile('newvape/profiles/asset.txt', assetVer)
+	writefile('newvape/profiles/commit.txt', commit)
+
+	return loadstring(downloadFile('newvape/main.lua'), 'main')()
+end
+
+log('запускаю лоадер')
+local okLoad, errLoad = pcall(loadVape)
+log('лоадер:', okLoad, errLoad)
+if not okLoad then error('Лоадер упал: '..tostring(errLoad)) end
+
+-- 4. Ждём Vape, держим меню закрытым до конца патча
+local started = os.clock()
+repeat task.wait(0.05) until shared.vape or os.clock() - started > 40
+if not shared.vape then error('Vape не поднялся — смотри ошибку лоадера выше') end
+
+local vape = shared.vape
+local clickgui
+do
+	local scaled = vape.gui and vape.gui:FindFirstChild('ScaledGui')
+	clickgui = scaled and scaled:FindFirstChild('ClickGui')
+end
+
+local lockCon
+if clickgui then
+	clickgui.Visible = false
+	lockCon = game:GetService('RunService').RenderStepped:Connect(function()
+		if clickgui.Parent and clickgui.Visible then
+			clickgui.Visible = false
+		end
+	end)
+end
+
+local loadWait = os.clock()
+repeat task.wait(0.05) until vape.Loaded ~= nil or os.clock() - loadWait > 30
+
+local function showMenu()
+	if lockCon then
+		lockCon:Disconnect()
+		lockCon = nil
+	end
+	if clickgui and clickgui.Parent then
+		clickgui.Visible = true
+		pcall(function() vape:BlurCheck() end)
+	end
+end
+
+log('Vape загружен, чищу меню')
+
+-- 5. Чистка + включение по умолчанию
+local keep = { Killaura = true, ESP = true, Health = true, Fly = true, Speed = true }
+
+local okPatch, errPatch = pcall(function()
+	local names = {}
+	for name in vape.Modules do table.insert(names, name) end
+	log('до чистки модулей:', #names)
+
+	for _, name in names do
+		if not keep[name] then
+			local module = vape.Modules[name]
+			if module then
+				pcall(function() if module.Enabled then module:Toggle(true) end end)
+				pcall(vape.Remove, vape, name)
+			end
+		end
+	end
+
+	local left = 0
+	for _ in vape.Modules do left += 1 end
+	log('после чистки модулей:', left)
+
+	local icon = ''
+	local blatant = vape.Categories.Blatant
+	if blatant and blatant.Object then
+		local img = blatant.Object:FindFirstChildWhichIsA('ImageLabel')
+		if img then icon = img.Image end
+	end
+
+	local cheats = vape:CreateCategory({ Name = 'Читы', Icon = icon, Size = UDim2.fromOffset(14, 14) })
+	cheats.Object.Position = UDim2.fromOffset(236, 60)
+
+	for name in keep do
+		local module = vape.Modules[name]
+		if module then
+			module.Category = 'Читы'
+			module.Object.Parent = cheats.Object.Children
+			if module.Children then module.Children.Parent = cheats.Object.Children end
+		else
+			log('модуль не найден:', name)
+		end
+	end
+
+	for _, name in {'Combat', 'Blatant', 'Render', 'Utility', 'World', 'Inventory'} do
+		if vape.Categories[name] then pcall(vape.Remove, vape, name) end
+	end
+
+	local UIS = game:GetService('UserInputService')
+	local RunService = game:GetService('RunService')
+	local plr = game:GetService('Players').LocalPlayer
+	local jumpCon
+	local speedCon
+	local speedBase
+
+	cheats:CreateModule({
+		Name = 'Infinite Jump',
+		Tooltip = 'Прыжок в воздухе, пока включено',
+		Function = function(callback)
+			if callback then
+				jumpCon = UIS.JumpRequest:Connect(function()
+					local char = plr.Character
+					local hum = char and char:FindFirstChildOfClass('Humanoid')
+					if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
+				end)
+			elseif jumpCon then
+				jumpCon:Disconnect()
+				jumpCon = nil
+			end
+		end
+	})
+
+	cheats:CreateModule({
+		Name = 'Speed',
+		Tooltip = 'x2 к скорости бега',
+		Function = function(callback)
+			if callback then
+				speedBase = nil
+				local lastSet
+				speedCon = RunService.RenderStepped:Connect(function()
+					local char = plr.Character
+					local hum = char and char:FindFirstChildOfClass('Humanoid')
+					if not hum then return end
+					if not speedBase or (lastSet and hum.WalkSpeed ~= lastSet and hum.WalkSpeed > 0) then
+						speedBase = hum.WalkSpeed
+					end
+					lastSet = speedBase * 2
+					if hum.WalkSpeed ~= lastSet then
+						hum.WalkSpeed = lastSet
+					end
+				end)
+			else
+				if speedCon then
+					speedCon:Disconnect()
+					speedCon = nil
+				end
+				local char = plr.Character
+				local hum = char and char:FindFirstChildOfClass('Humanoid')
+				if hum then hum.WalkSpeed = speedBase or 16 end
+				speedBase = nil
+			end
+		end
+	})
+
+	vape:SortCategories()
+	cheats:Expand()
+
+	-- включаем всё по умолчанию
+	for _, name in {'Killaura', 'ESP', 'Health', 'Fly', 'Speed', 'Infinite Jump'} do
+		local module = vape.Modules[name]
+		if module and not module.Enabled then
+			pcall(function() module:Toggle(true) end)
+		end
+	end
+end)
+
+showMenu()
+if not okPatch then error('Патч упал: '..tostring(errPatch)) end
+log('ГОТОВО — меню открыто, модули включены')
