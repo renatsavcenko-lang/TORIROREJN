@@ -220,8 +220,46 @@ local okPatch, errPatch = pcall(function()
 	local UIS = game:GetService('UserInputService')
 	local plr = game:GetService('Players').LocalPlayer
 	local jumpCon
-	local sprintOn = false
+
+	-- спринт: сначала внутренний ввод Roblox, при провале — keypress с отпусканием по фокусу
+	local VIM
+	pcall(function() VIM = game:GetService('VirtualInputManager') end)
+
+	local sprintOn, osMode = false, false
 	local sprintTask
+	local focusCons = {}
+
+	local function humOf()
+		local char = plr.Character
+		return char and char:FindFirstChildOfClass('Humanoid')
+	end
+
+	local function pressShift()
+		if VIM and not osMode then
+			pcall(function() VIM:SendKeyEvent(true, Enum.KeyCode.LeftShift, false, game) end)
+		else
+			pcall(keypress, 0xA0)
+		end
+	end
+
+	local function releaseShift()
+		if VIM and not osMode then
+			pcall(function() VIM:SendKeyEvent(false, Enum.KeyCode.LeftShift, false, game) end)
+		else
+			pcall(keyrelease, 0xA0)
+		end
+	end
+
+	local function enableOsMode()
+		if osMode then return end
+		osMode = true
+		log('внутренний ввод не сработал — перехожу на keypress, Shift отпускается при потере фокуса')
+		table.insert(focusCons, UIS.WindowFocusReleased:Connect(releaseShift))
+		table.insert(focusCons, UIS.WindowFocused:Connect(function()
+			if sprintOn then pressShift() end
+		end))
+		pressShift()
+	end
 
 	cheats:CreateModule({
 		Name = 'Infinite Jump',
@@ -229,8 +267,7 @@ local okPatch, errPatch = pcall(function()
 		Function = function(callback)
 			if callback then
 				jumpCon = UIS.JumpRequest:Connect(function()
-					local char = plr.Character
-					local hum = char and char:FindFirstChildOfClass('Humanoid')
+					local hum = humOf()
 					if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
 				end)
 			elseif jumpCon then
@@ -246,16 +283,30 @@ local okPatch, errPatch = pcall(function()
 		Function = function(callback)
 			if callback then
 				sprintOn = true
-				pcall(keypress, 0xA0)
+				local before = humOf() and humOf().WalkSpeed or 16
+				pressShift()
+
+				task.delay(0.6, function()
+					if not sprintOn or osMode then return end
+					local hum = humOf()
+					if not hum or hum.WalkSpeed <= before then
+						enableOsMode()
+					end
+				end)
+
 				sprintTask = task.spawn(function()
 					while sprintOn do
 						task.wait(1.5)
-						if sprintOn then pcall(keypress, 0xA0) end
+						if sprintOn then pressShift() end
 					end
 				end)
 			else
 				sprintOn = false
-				pcall(keyrelease, 0xA0)
+				releaseShift()
+				for _, con in focusCons do
+					con:Disconnect()
+				end
+				table.clear(focusCons)
 			end
 		end
 	})
