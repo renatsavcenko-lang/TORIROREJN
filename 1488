@@ -218,25 +218,15 @@ local okPatch, errPatch = pcall(function()
 	end
 
 	local UIS = game:GetService('UserInputService')
-	local RunService = game:GetService('RunService')
 	local plr = game:GetService('Players').LocalPlayer
 	local jumpCon
-	local sprintCon
+	local sprintTask
 	local shiftCon
 	local sprintOn = false
 
 	local function humOf()
 		local char = plr.Character
 		return char and char:FindFirstChildOfClass('Humanoid')
-	end
-
-	local function forceSprint(sprint)
-		pcall(function()
-			if not sprint.isSprinting or not sprint.sprinting then
-				sprint:startSprinting()
-			end
-			sprint:setSpeed(sprint.RUN_SPEED or 20)
-		end)
 	end
 
 	cheats:CreateModule({
@@ -257,44 +247,59 @@ local okPatch, errPatch = pcall(function()
 
 	cheats:CreateModule({
 		Name = 'Speed',
-		Tooltip = 'Постоянный спринт. Shift сбил — через 0.1с скорость возвращается сама',
+		Tooltip = 'Постоянный спринт. Shift сбил — скорость возвращается сама',
 		Function = function(callback)
-			local sprint = getgenv().bedwars and getgenv().bedwars.SprintController
-			if not sprint then
-				log('SprintController не найден — Speed работает только в матче')
-				return
+			local function sprintController()
+				local bw = getgenv().bedwars
+				return bw and bw.SprintController
+			end
+
+			-- только запуск спринта, скорость игра считает сама
+			local function restore()
+				local sprint = sprintController()
+				if sprint then pcall(sprint.startSprinting, sprint) end
 			end
 
 			if callback then
 				sprintOn = true
-				forceSprint(sprint)
+				restore()
 
-				-- каждый кадр держим скорость, что бы игра ни делала
-				sprintCon = RunService.RenderStepped:Connect(function()
-					if not sprintOn then return end
-					forceSprint(sprint)
+				sprintTask = task.spawn(function()
+					while sprintOn do
+						task.wait(0.1)
+						if not sprintOn then break end
+
+						local fly = vape.Modules.Fly
+						if fly and fly.Enabled then continue end
+
+						local sprint = sprintController()
+						if not sprint or not humOf() then continue end
+						if not sprint.sprinting or not sprint.isSprinting then
+							restore()
+						end
+					end
 				end)
 
-				-- Shift сбил спринт: возвращаем через 0.1 секунды, без меню и без переключений
 				shiftCon = UIS.InputBegan:Connect(function(input, gameProcessed)
 					if gameProcessed then return end
 					if input.KeyCode ~= Enum.KeyCode.LeftShift and input.KeyCode ~= Enum.KeyCode.RightShift then return end
 
 					task.delay(0.1, function()
-						if sprintOn then forceSprint(sprint) end
+						if sprintOn then restore() end
 					end)
 				end)
 			else
 				sprintOn = false
-				if sprintCon then
-					sprintCon:Disconnect()
-					sprintCon = nil
+				if sprintTask then
+					task.cancel(sprintTask)
+					sprintTask = nil
 				end
 				if shiftCon then
 					shiftCon:Disconnect()
 					shiftCon = nil
 				end
-				pcall(function() sprint:stopSprinting() end)
+				local sprint = sprintController()
+				if sprint then pcall(sprint.stopSprinting, sprint) end
 			end
 		end
 	})
