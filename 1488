@@ -162,7 +162,7 @@ end
 log('Vape загружен, чищу меню')
 
 -- 5. Чистка + включение по умолчанию
-local keep = { Killaura = true, ESP = true, Health = true, Fly = true, Speed = true }
+local keep = { Killaura = true, ESP = true, Health = true, Fly = true }
 
 local okPatch, errPatch = pcall(function()
 	local names = {}
@@ -209,11 +209,8 @@ local okPatch, errPatch = pcall(function()
 	end
 
 	local UIS = game:GetService('UserInputService')
-	local RunService = game:GetService('RunService')
 	local plr = game:GetService('Players').LocalPlayer
 	local jumpCon
-	local speedCon
-	local speedBase
 
 	cheats:CreateModule({
 		Name = 'Infinite Jump',
@@ -232,43 +229,27 @@ local okPatch, errPatch = pcall(function()
 		end
 	})
 
-	cheats:CreateModule({
-		Name = 'Speed',
-		Tooltip = 'x2 к скорости бега',
-		Function = function(callback)
-			if callback then
-				speedBase = nil
-				local lastSet
-				speedCon = RunService.RenderStepped:Connect(function()
-					local char = plr.Character
-					local hum = char and char:FindFirstChildOfClass('Humanoid')
-					if not hum then return end
-					if not speedBase or (lastSet and hum.WalkSpeed ~= lastSet and hum.WalkSpeed > 0) then
-						speedBase = hum.WalkSpeed
-					end
-					lastSet = speedBase * 2
-					if hum.WalkSpeed ~= lastSet then
-						hum.WalkSpeed = lastSet
-					end
-				end)
-			else
-				if speedCon then
-					speedCon:Disconnect()
-					speedCon = nil
-				end
-				local char = plr.Character
-				local hum = char and char:FindFirstChildOfClass('Humanoid')
-				if hum then hum.WalkSpeed = speedBase or 16 end
-				speedBase = nil
+	-- возвращаем Fly его заводские настройки из исходника
+	local fly = vape.Modules.Fly
+	if fly then
+		for name, option in fly.Options do
+			if option.Type == 'Toggle' and (name == 'Wall Check' or name == 'Pop Balloons' or name == 'TP Down') then
+				if not option.Enabled then pcall(function() option:Toggle() end) end
+			elseif name == 'Speed' and option.Type == 'Slider' then
+				pcall(function() option:SetValue(23) end)
+			elseif name == 'Vertical Speed' and option.Type == 'Slider' then
+				pcall(function() option:SetValue(50) end)
+			elseif name == 'Mode' and option.Type == 'Dropdown' then
+				pcall(function() option:SetValue('Static') end)
 			end
 		end
-	})
+	end
 
 	vape:SortCategories()
 	cheats:Expand()
 
 	-- включаем всё по умолчанию
-	for _, name in {'Killaura', 'ESP', 'Health', 'Fly', 'Speed', 'Infinite Jump'} do
+	for _, name in {'Killaura', 'ESP', 'Health', 'Fly', 'Infinite Jump'} do
 		local module = vape.Modules[name]
 		if module and not module.Enabled then
 			pcall(function() module:Toggle(true) end)
@@ -278,4 +259,7 @@ end)
 
 showMenu()
 if not okPatch then error('Патч упал: '..tostring(errPatch)) end
+if game.PlaceId ~= 6872274481 then
+	log('ты в лобби: тут Fly универсальный, полёт на шарах работает только в матче')
+end
 log('ГОТОВО — меню открыто, модули включены')
