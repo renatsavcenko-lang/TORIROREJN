@@ -1,469 +1,417 @@
--- Vape для Solara: хуки + лоадер + скрытие всего кроме "Читы". Один запуск.
 local function log(...) print('[vape]', ...) end
-pcall(setthreadidentity, 8)
-pcall(setidentity, 8)
+pcall(setthreadidentity, 8); pcall(setidentity, 8)
+shared.VapeDeveloper = nil; shared.VapeIndependent = nil
 
-shared.VapeDeveloper = nil
-shared.VapeIndependent = nil
+-- список: только это остаётся, всё прочее гасится
+local wanted = {
+	'Killaura', 'ESP', 'Health', 'Fly', 'Speed', 'Infinite Jump',
+	'HitBoxes', 'Disabler',
+	'Reach', 'NoFall', 'Criticals',
+}
+local forceOn = { 'Killaura', 'ESP', 'Health', 'Infinite Jump', 'Speed', 'HitBoxes', 'Disabler', 'Reach', 'NoFall' }
 
--- 0. Оригиналы снимаем ДО хуков, иначе фолбэк уходит в рекурсию
+local function norm(s) return (tostring(s):lower():gsub('[^%w]', '')) end
+
+local function allowedSet()
+	local al = {}
+	for _, n in ipairs(wanted) do al[norm(n)] = true end
+	return al
+end
+
+-- 0. Оригинал до хуков
 local HttpService = game:GetService('HttpService')
 local CoreGui = game:GetService('CoreGui')
-local PlayerGui = game:GetService('Players').LocalPlayer:FindFirstChildOfClass('PlayerGui')
+local UIS = game:GetService('UserInputService')
+local plr = game:GetService('Players').LocalPlayer
+local PlayerGui = plr:FindFirstChildOfClass('PlayerGui')
 local rawHttpGet = game.HttpGet
-local inHttpGet = false
+local busy = false
 
--- 1. HTTP только через request()
 local function httpGet(url)
-	if inHttpGet then return rawHttpGet(game, url) end
-	inHttpGet = true
+	if busy then return rawHttpGet(game, url) end
+	busy = true
 	local ok, res = pcall(request, { Url = url, Method = 'GET' })
-	inHttpGet = false
+	busy = false
 	if ok and type(res) == 'table' then
 		if res.Success then return res.Body end
 		if res.StatusCode == 404 then return '404: Not Found' end
-		error(tostring(res.StatusCode) .. ' ' .. tostring(res.StatusMessage))
+		error(tostring(res.StatusCode)..' '..tostring(res.StatusMessage))
 	end
 	return rawHttpGet(game, url)
 end
 
--- 2. Хуки
+-- 1. Хуки
 local genv = getgenv and getgenv() or _G
 if not genv._vapeHttpHooked then
 	local mt = getrawmetatable(game)
-	local okHooks, errHooks = pcall(function()
+	local ok = pcall(function()
 		local oldIndex, oldNamecall = mt.__index, mt.__namecall
 		setreadonly(mt, false)
-
 		mt.__index = function(self, key)
-			if self == game and (key == 'HttpGet' or key == 'HttpGetAsync') then
-				return function(_, url) return httpGet(url) end
-			end
-			if self == HttpService and key == 'GetAsync' then
-				return function(_, url) return httpGet(url) end
-			end
+			if self == game and (key == 'HttpGet' or key == 'HttpGetAsync') then return function(_, u) return httpGet(u) end end
+			if self == HttpService and key == 'GetAsync' then return function(_, u) return httpGet(u) end end
 			return oldIndex(self, key)
 		end
-
 		mt.__namecall = function(self, ...)
-			local method = getnamecallmethod()
-			if self == game and (method == 'HttpGet' or method == 'HttpGetAsync') then return httpGet(...) end
-			if self == HttpService and method == 'GetAsync' then return httpGet(...) end
+			local m = getnamecallmethod()
+			if self == game and (m == 'HttpGet' or m == 'HttpGetAsync') then return httpGet(...) end
+			if self == HttpService and m == 'GetAsync' then return httpGet(...) end
 			return oldNamecall(self, ...)
 		end
 	end)
 	pcall(setreadonly, mt, true)
-
-	log('хуки:', okHooks, errHooks)
-	if okHooks then genv._vapeHttpHooked = true end
-else
-	log('хуки уже стоят')
+	if ok then genv._vapeHttpHooked = true end
+	log('хуки:', ok)
 end
 
--- 3. Лоадер
-local function loadVape()
-	local isfile = isfile or function(file)
-		local suc, res = pcall(readfile, file)
-		return suc and res ~= nil and res ~= ''
-	end
-	local delfile = delfile or function(file) writefile(file, '') end
-
-	local function downloadFile(path, func)
-		if not isfile(path) then
-			local suc, res = pcall(function()
-				return httpGet('https://raw.githubusercontent.com/stxxv/VapeCompiled/'..readfile('newvape/profiles/commit.txt')..'/'..select(1, path:gsub('newvape/', '')))
-			end)
-			if not suc or res == '404: Not Found' then error(tostring(res)) end
-			if path:find('%.lua') then
-				res = '--This watermark is used to delete the file if its cached, remove it to make the file persist after vape updates.\n'..res
+-- 1.5 Сторож: с самого старта гасит всё, чего нет в списке, и держит Fly выключенным
+local guardUntil = os.clock() + 30
+task.spawn(function()
+	while os.clock() < guardUntil do
+		local v = shared.vape
+		if v and v.Modules then
+			local al = allowedSet()
+			for k, m in pairs(v.Modules) do
+				if m and m.Enabled and not al[norm(k)] then pcall(function() m:Toggle(true) end) end
 			end
+			local f = v.Modules.Fly
+			if f and f.Enabled then pcall(function() f:Toggle(true) end) end
+		end
+		task.wait(0.05)
+	end
+end)
+
+-- 2. Лоадер
+local function loadVape()
+	local isfile = isfile or function(f) local s, r = pcall(readfile, f); return s and r ~= nil and r ~= '' end
+	local delfile = delfile or function(f) writefile(f, '') end
+
+	local function download(path)
+		if not isfile(path) then
+			local ok, res = pcall(httpGet, 'https://raw.githubusercontent.com/stxxv/VapeCompiled/'..readfile('newvape/profiles/commit.txt')..'/'..select(1, path:gsub('newvape/', '')))
+			if not ok or res == '404: Not Found' then error(tostring(res)) end
+			if path:find('%.lua') then res = '--This watermark is used to delete the file if its cached, remove it to make the file persist after vape updates.\n'..res end
 			writefile(path, res)
 		end
-		return (func or readfile)(path)
+		return readfile(path)
 	end
 
-	local function wipeFolder(path)
+	local function wipe(path)
 		if not isfolder(path) then return end
-		for _, file in listfiles(path) do
-			if file:find('loader') then continue end
-			if isfile(file) then
-				local ok, content = pcall(readfile, file)
-				if ok and type(content) == 'string' and content:find('--This watermark', 1, true) == 1 then
-					delfile(file)
-				end
+		for _, f in listfiles(path) do
+			if f:find('loader') then continue end
+			if isfile(f) then
+				local ok, c = pcall(readfile, f)
+				if ok and type(c) == 'string' and c:find('--This watermark', 1, true) == 1 then delfile(f) end
 			end
 		end
 	end
 
-	for _, folder in {'newvape', 'newvape/games', 'newvape/profiles', 'newvape/assets', 'newvape/libraries', 'newvape/guis'} do
-		if not isfolder(folder) then makefolder(folder) end
+	for _, f in {'newvape','newvape/games','newvape/profiles','newvape/assets','newvape/libraries','newvape/guis'} do
+		if not isfolder(f) then makefolder(f) end
 	end
 
-	local _, subbed = pcall(httpGet, 'https://github.com/stxxv/VapeCompiled')
-
-	local assetVer = '1'
-	local commit = subbed and subbed:find('currentOid')
-	commit = commit and subbed:sub(commit + 13, commit + 52) or nil
+	local _, sub = pcall(httpGet, 'https://github.com/stxxv/VapeCompiled')
+	local commit = sub and sub:find('currentOid')
+	commit = commit and sub:sub(commit + 13, commit + 52) or nil
 	commit = commit and #commit == 40 and commit or 'main'
+	local prev = (isfile('newvape/profiles/commit.txt') and readfile('newvape/profiles/commit.txt')) or ''
 
-	local prevCommit = (isfile('newvape/profiles/commit.txt') and readfile('newvape/profiles/commit.txt')) or ''
-	local needRefresh = commit ~= prevCommit or not isfile('newvape/main.lua')
-
-	if needRefresh then
-		wipeFolder('newvape')
-		wipeFolder('newvape/games')
-		wipeFolder('newvape/guis')
-		wipeFolder('newvape/libraries')
-		wipeFolder('newvape/libraries/bridgeduel/game')
-		wipeFolder('newvape/libraries/bedwars/game')
-		wipeFolder('newvape/libraries/bedwars/lobby')
+	if commit ~= prev or not isfile('newvape/main.lua') then
+		for _, f in {'newvape','newvape/games','newvape/guis','newvape/libraries','newvape/libraries/bridgeduel/game','newvape/libraries/bedwars/game','newvape/libraries/bedwars/lobby'} do wipe(f) end
 	end
-
-	if (isfile('newvape/profiles/asset.txt') and readfile('newvape/profiles/asset.txt') or '') ~= assetVer then
-		wipeFolder('newvape/assets')
-	end
-
-	writefile('newvape/profiles/asset.txt', assetVer)
+	if (isfile('newvape/profiles/asset.txt') and readfile('newvape/profiles/asset.txt') or '') ~= '1' then wipe('newvape/assets') end
+	writefile('newvape/profiles/asset.txt', '1')
 	writefile('newvape/profiles/commit.txt', commit)
 
-	return loadstring(downloadFile('newvape/main.lua'), 'main')()
+	return loadstring(download('newvape/main.lua'), 'main')()
 end
 
--- 3.5 Снимаем прошлый инстанс целиком
-local function nukeGuis()
-	for _, service in {CoreGui, PlayerGui} do
-		if service then
-			for _, obj in service:GetChildren() do
-				if obj:IsA('ScreenGui') and obj.Name:find('Vape') then
-					pcall(function() obj:Destroy() end)
-				end
-			end
-		end
+-- 3. Снос прошлого инстанса
+local function nuke()
+	for _, s in {CoreGui, PlayerGui} do
+		if s then for _, o in s:GetChildren() do
+			if o:IsA('ScreenGui') and o.Name:find('Vape') then pcall(function() o:Destroy() end) end
+		end end
 	end
 end
 
-local oldVape = shared.vape
-if oldVape then
-	log('снимаю прошлый Vape')
-	pcall(function() oldVape:Unload() end)
-	pcall(function() if oldVape.gui then oldVape.gui:Destroy() end end)
+local old = shared.vape
+if old then
+	pcall(function() old:Unload() end)
+	pcall(function() if old.gui then old.gui:Destroy() end end)
 	task.wait(0.5)
-	nukeGuis()
 	shared.vape = nil
-	local tKill = os.clock()
-	repeat task.wait(0.05) until (not shared.vape or shared.vape ~= oldVape) or os.clock() - tKill > 5
 end
-nukeGuis()
+nuke()
 
-log('запускаю лоадер')
+local t0 = os.clock()
 local okLoad, errLoad = pcall(loadVape)
-log('лоадер:', okLoad, errLoad)
 if not okLoad then error('Лоадер упал: '..tostring(errLoad)) end
-
--- 4. Ждём НОВЫЙ Vape и его GUI
-local started = os.clock()
-repeat task.wait(0.05) until (shared.vape and shared.vape ~= oldVape) or os.clock() - started > 40
-if not shared.vape then error('Vape не поднялся — смотри ошибку лоадера выше') end
-
+repeat task.wait(0.05) until (shared.vape and shared.vape ~= old) or os.clock() - t0 > 40
 local vape = shared.vape
-repeat task.wait(0.05) until vape.Loaded == true or os.clock() - started > 40
-repeat task.wait(0.05) until (vape.gui and vape.gui:FindFirstChild('ScaledGui')) or os.clock() - started > 45
-task.wait(1)
+if not vape then error('Vape не поднялся') end
+repeat task.wait(0.05) until vape.Loaded == true or os.clock() - t0 > 40
+repeat task.wait(0.05) until (vape.gui and vape.gui:FindFirstChild('ScaledGui')) or os.clock() - t0 > 45
+task.wait(0.3)
 
--- 5. Держим одно окно и только "Читы"
-local keep = { Killaura = true, ESP = true, Health = true, Fly = true }
-local menuOpened = false
+-- 4. Одно окно, только "Читы"
 local clickgui
+local armed = {}
 
-local function collectClickGuis()
-	local out = {}
-	for _, service in {CoreGui, PlayerGui} do
-		if service then
-			for _, obj in service:GetChildren() do
-				if obj:IsA('ScreenGui') and obj.Name:find('Vape') then
-					local s = obj:FindFirstChild('ScaledGui')
-					local c = s and s:FindFirstChild('ClickGui')
-					if c then table.insert(out, { gui = obj, frame = c }) end
+local function buildMap()
+	local map = {}
+	for k in pairs(vape.Modules) do map[norm(k)] = k end
+	return map
+end
+
+local function solo()
+	for _, s in {CoreGui, PlayerGui} do
+		if s then for _, o in s:GetChildren() do
+			if o:IsA('ScreenGui') and o.Name:find('Vape') and o ~= vape.gui then pcall(function() o:Destroy() end) end
+		end end
+	end
+end
+
+local function findClickGui()
+	local fallback
+	for _, s in {CoreGui, PlayerGui} do
+		if s then for _, o in s:GetChildren() do
+			if o:IsA('ScreenGui') and o.Name:find('Vape') then
+				local sc = o:FindFirstChild('ScaledGui')
+				local c = sc and sc:FindFirstChild('ClickGui')
+				if c then
+					if o == vape.gui then return c end
+					fallback = fallback or c
 				end
 			end
-		end
+		end end
 	end
-	return out
-end
-
-local function enforceSingleGui()
-	local list = collectClickGuis()
-	local keepEntry
-	for _, e in list do
-		if e.gui == vape.gui then keepEntry = e end
-	end
-	for _, e in list do
-		if e ~= keepEntry then pcall(function() e.gui:Destroy() end) end
-	end
-	clickgui = keepEntry and keepEntry.frame
-	return clickgui
+	return fallback
 end
 
 local function hidePanels()
-	local scaled = clickgui and clickgui.Parent
-	if not scaled then return end
-	for _, name in {'Profiles', 'Targets', 'Friends'} do
-		local panel = scaled:FindFirstChild(name)
-		if panel and panel:IsA('GuiObject') and panel.Visible then
-			panel.Visible = false
-		end
+	local sc = clickgui and clickgui.Parent
+	if not sc then return end
+	for _, n in {'Profiles','Targets','Friends'} do
+		local p = sc:FindFirstChild(n)
+		if p and p:IsA('GuiObject') and p.Visible then p.Visible = false end
 	end
 end
 
 local function ensureCheats()
-	local cheats = vape.Categories['Читы']
-	if cheats and cheats.Object and cheats.Object.Parent then return cheats end
-
+	local c = vape.Categories['Читы']
+	if c and c.Object and c.Object.Parent then return c end
 	local icon = ''
-	local blatant = vape.Categories.Blatant
-	if blatant and blatant.Object then
-		local img = blatant.Object:FindFirstChildWhichIsA('ImageLabel')
+	local b = vape.Categories.Blatant
+	if b and b.Object then
+		local img = b.Object:FindFirstChildWhichIsA('ImageLabel')
 		if img then icon = img.Image end
 	end
-
-	cheats = vape:CreateCategory({ Name = 'Читы', Icon = icon, Size = UDim2.fromOffset(14, 14) })
-	vape.Categories['Читы'] = cheats
-	cheats.Object.Position = UDim2.fromOffset(236, 60)
-	cheats.Object.Visible = true
+	c = vape:CreateCategory({ Name = 'Читы', Icon = icon, Size = UDim2.fromOffset(14, 14) })
+	vape.Categories['Читы'] = c
+	c.Object.Position = UDim2.fromOffset(236, 60)
+	c.Object.Visible = true
 	pcall(function() vape:SortCategories() end)
-	pcall(function() cheats:Expand() end)
-	log('категория "Читы" создана')
-	return cheats
+	pcall(function() c:Expand() end)
+	return c
 end
 
--- 5.1 Желаемое состояние модулей: Fly по дефолту выключен
-local desired = { Killaura = true, ESP = true, Health = true, Fly = false }
-local seen = {}
-
-local function reconcile(name)
-	local module = vape.Modules[name]
-	if not module or not module.Object then return end
-
-	local s = seen[name]
-	if s and s.module == module then
-		if module.Enabled ~= s.enabled then
-			-- переключили не мы (меню или бинд) — запоминаем
-			desired[name] = module.Enabled
-		end
-	else
-		-- новый объект (переинициализация) — навязываем желаемое
-		if module.Enabled ~= desired[name] then
-			pcall(function() module:Toggle(true) end)
-		end
-	end
-
-	seen[name] = { module = module, enabled = module.Enabled }
-end
-
--- 5.2 Бинд G на Fly (один раз на объект модуля)
 local boundFly
 local function ensureFlyBind()
 	local fly = vape.Modules.Fly
 	if not fly or fly == boundFly then return end
 	boundFly = fly
-
-	if type(fly.SetKeybind) == 'function' then
-		local ok = pcall(function() fly:SetKeybind(Enum.KeyCode.G) end)
-		if ok then return end
-	end
-
-	-- фолбэк, если API биндов нет
-	local UIS = game:GetService('UserInputService')
-	genv._vapeFlyCon = UIS.InputBegan:Connect(function(input, gp)
-		if gp then return end
-		if input.KeyCode ~= Enum.KeyCode.G then return end
+	if type(fly.SetKeybind) == 'function' and pcall(function() fly:SetKeybind(Enum.KeyCode.G) end) then return end
+	UIS.InputBegan:Connect(function(i, gp)
+		if gp or i.KeyCode ~= Enum.KeyCode.G then return end
 		local m = vape.Modules.Fly
 		if m and m.Object then pcall(function() m:Toggle(true) end) end
 	end)
 end
 
--- 5.3 Идемпотентно: категории НЕ удаляем, только прячем
-local function applyPatch()
-	local cheats = ensureCheats()
+-- 5. Свои модули
+local jumpCon, sprintTask, shiftCon, sprintOn
 
-	for name in pairs(keep) do
-		local module = vape.Modules[name]
-		if module and module.Object and module.Object.Parent ~= cheats.Object.Children then
-			module.Category = 'Читы'
-			module.Object.Parent = cheats.Object.Children
-			if module.Children then module.Children.Parent = cheats.Object.Children end
-		end
-		reconcile(name)
-	end
-
-	ensureFlyBind()
-
-	for name, cat in pairs(vape.Categories) do
-		if name ~= 'Читы' and cat and cat.Object and cat.Object.Visible then
-			cat.Object.Visible = false
-		end
-	end
-
-	hidePanels()
+local function hum()
+	local c = plr.Character
+	return c and c:FindFirstChildOfClass('Humanoid')
 end
 
--- свои модули
-local okExtra, errExtra = pcall(function()
-	local cheats = ensureCheats()
+local function sprintCtl()
+	local bw = getgenv().bedwars or (vape.Libraries and vape.Libraries.bedwars)
+	return bw and bw.SprintController
+end
 
-	local UIS = game:GetService('UserInputService')
-	local plr = game:GetService('Players').LocalPlayer
-	local jumpCon
-	local sprintTask
-	local shiftCon
-	local sprintOn = false
+local function restore()
+	local s = sprintCtl()
+	if s then pcall(s.startSprinting, s) end
+end
 
-	local function humOf()
-		local char = plr.Character
-		return char and char:FindFirstChildOfClass('Humanoid')
-	end
-
-	local function sprintController()
-		local bw = getgenv().bedwars or (vape.Libraries and vape.Libraries.bedwars)
-		return bw and bw.SprintController
-	end
-
-	if not cheats.Modules or not cheats.Modules['Infinite Jump'] then
-		cheats:CreateModule({
-			Name = 'Infinite Jump',
-			Tooltip = 'Прыжок в воздухе, пока включено',
-			Function = function(callback)
-				if callback then
-					jumpCon = UIS.JumpRequest:Connect(function()
-						local hum = humOf()
-						if hum then hum:ChangeState(Enum.HumanoidStateType.Jumping) end
-					end)
-				elseif jumpCon then
-					jumpCon:Disconnect()
-					jumpCon = nil
-				end
-			end
-		})
-	end
-
-	if not cheats.Modules or not cheats.Modules['Speed'] then
-		cheats:CreateModule({
-			Name = 'Speed',
-			Tooltip = 'Постоянный спринт. Shift сбил — скорость возвращается сама',
-			Function = function(callback)
-				local function restore()
-					local sprint = sprintController()
-					if sprint then pcall(sprint.startSprinting, sprint) end
-				end
-
-				if callback then
-					sprintOn = true
-					restore()
-
-					sprintTask = task.spawn(function()
-						while sprintOn do
-							task.wait(0.1)
-							if not sprintOn then break end
-
-							local fly = vape.Modules.Fly
-							if fly and fly.Enabled then continue end
-
-							local sprint = sprintController()
-							if not sprint or not humOf() then continue end
-							if not sprint.sprinting or not sprint.isSprinting then
-								restore()
-							end
-						end
-					end)
-
-					shiftCon = UIS.InputBegan:Connect(function(input, gameProcessed)
-						if gameProcessed then return end
-						if input.KeyCode ~= Enum.KeyCode.LeftShift and input.KeyCode ~= Enum.KeyCode.RightShift then return end
-						task.delay(0.1, function()
-							if sprintOn then restore() end
-						end)
-					end)
-				else
-					sprintOn = false
-					if sprintTask then
-						task.cancel(sprintTask)
-						sprintTask = nil
-					end
-					if shiftCon then
-						shiftCon:Disconnect()
-						shiftCon = nil
-					end
-					local sprint = sprintController()
-					if sprint then pcall(sprint.stopSprinting, sprint) end
-				end
-			end
-		})
-	end
-
-	for _, name in {'Speed', 'Infinite Jump'} do
-		local module = cheats.Modules and cheats.Modules[name]
-		if module and not module.Enabled then
-			pcall(function() module:Toggle(true) end)
+local function makeInfJump(cheats)
+	cheats:CreateModule({ Name = 'Infinite Jump', Tooltip = 'Прыжок в воздухе, пока включено', Function = function(cb)
+		if cb then
+			jumpCon = UIS.JumpRequest:Connect(function()
+				local h = hum()
+				if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+			end)
+		elseif jumpCon then
+			jumpCon:Disconnect(); jumpCon = nil
 		end
-	end
-end)
-if not okExtra then log('свои модули не встали:', errExtra) end
+	end })
+end
 
--- первичный прогон + открытие меню
-local lockCon
-pcall(enforceSingleGui)
-if clickgui then
-	clickgui.Visible = false
-	lockCon = game:GetService('RunService').RenderStepped:Connect(function()
-		if clickgui and clickgui.Parent and clickgui.Visible then
-			clickgui.Visible = false
+local function makeSpeed(cheats)
+	cheats:CreateModule({ Name = 'Speed', Tooltip = 'Постоянный спринт. Shift сбил — вернётся сам', Function = function(cb)
+		if cb then
+			sprintOn = true
+			restore()
+			sprintTask = task.spawn(function()
+				while sprintOn do
+					task.wait(0.1)
+					local fly = vape.Modules.Fly
+					if fly and fly.Enabled then continue end
+					local s = sprintCtl()
+					if s and hum() and (not s.sprinting or not s.isSprinting) then restore() end
+				end
+			end)
+			shiftCon = UIS.InputBegan:Connect(function(i, gp)
+				if gp or (i.KeyCode ~= Enum.KeyCode.LeftShift and i.KeyCode ~= Enum.KeyCode.RightShift) then return end
+				task.delay(0.1, function() if sprintOn then restore() end end)
+			end)
+		else
+			sprintOn = false
+			if sprintTask then task.cancel(sprintTask); sprintTask = nil end
+			if shiftCon then shiftCon:Disconnect(); shiftCon = nil end
+			local s = sprintCtl()
+			if s then pcall(s.stopSprinting, s) end
 		end
-		hidePanels()
+	end })
+end
+
+local function setEnabled(m, want)
+	task.spawn(function()
+		for _ = 1, 10 do
+			if not (m and m.Object) then return end
+			if m.Enabled == want then return end
+			pcall(function() m:Toggle(true) end)
+			task.wait(0.7)
+			if m.Enabled == want then return end
+		end
 	end)
 end
 
+local function armOnce()
+	local map = buildMap()
+
+	for _, n in ipairs(forceOn) do
+		local key = map[norm(n)]
+		local m = key and vape.Modules[key]
+		if m and m.Object and armed[key] ~= m then
+			armed[key] = m
+			if not m.Enabled then setEnabled(m, true) end
+		end
+	end
+
+	local fkey = map.fly
+	local f = fkey and vape.Modules[fkey]
+	if f and f.Object and armed[fkey] ~= f then
+		armed[fkey] = f
+		if f.Enabled then setEnabled(f, false) end
+	end
+end
+
+-- гасим всё, чего нет в списке
+local function prune()
+	local al = allowedSet()
+	for k, m in pairs(vape.Modules) do
+		if m and m.Object and m.Enabled and not al[norm(k)] then
+			pcall(function() m:Toggle(true) end)
+		end
+	end
+end
+
+local reported
+local function setupModules()
+	local cheats = ensureCheats()
+
+	if not vape.Modules['Infinite Jump'] then makeInfJump(cheats) end
+	if not vape.Modules.Speed then makeSpeed(cheats) end
+
+	for _, n in {'Speed','Infinite Jump'} do
+		local live = vape.Modules[n]
+		local target = live and live.Object
+		for _, o in cheats.Object.Children:GetChildren() do
+			if o.Name == n and o ~= target then pcall(function() o:Destroy() end) end
+		end
+	end
+
+	if not reported then
+		reported = true
+		local map = buildMap()
+		local missing = {}
+		for _, w in ipairs(wanted) do
+			if not map[norm(w)] then missing[#missing+1] = w end
+		end
+		if #missing > 0 then log('НЕ НАЙДЕНЫ: '..table.concat(missing, ', ')) end
+	end
+
+	armOnce()
+	prune()
+end
+
+local function applyPatch()
+	local cheats = ensureCheats()
+	local map = buildMap()
+
+	for _, want in ipairs(wanted) do
+		local m = vape.Modules[map[norm(want)]]
+		if m and m.Object and m.Object.Parent ~= cheats.Object.Children then
+			m.Category = 'Читы'
+			m.Object.Parent = cheats.Object.Children
+			if m.Children then m.Children.Parent = cheats.Object.Children end
+		end
+	end
+
+	ensureFlyBind()
+	armOnce()
+	prune()
+
+	for name, cat in pairs(vape.Categories) do
+		if name ~= 'Читы' and cat and cat.Object and cat.Object.Visible then cat.Object.Visible = false end
+	end
+	hidePanels()
+end
+
+-- 6. Первый прогон + открытие
+solo()
+clickgui = findClickGui()
 pcall(applyPatch)
+pcall(setupModules)
 
--- Fly по дефолту выключен, даже если Vape поднял его сам
-local flyModule = vape.Modules.Fly
-if flyModule and flyModule.Enabled then
-	pcall(function() flyModule:Toggle(true) end)
-	desired.Fly = false
-	seen.Fly = { module = flyModule, enabled = flyModule.Enabled }
-	log('Fly принудительно выключен на старте')
-end
-
-if lockCon then
-	lockCon:Disconnect()
-	lockCon = nil
-end
-menuOpened = true
 if clickgui and clickgui.Parent then
 	clickgui.Visible = true
 	pcall(function() vape:BlurCheck() end)
 end
-log('меню открыто, состояние держится само')
 
--- 6. Постоянное удержание
+-- 7. Цикл: GUI, подхват новых модулей и постоянная зачистка лишнего
 task.spawn(function()
 	while true do
 		task.wait(1)
 		pcall(function()
-			enforceSingleGui()
+			solo()
+			clickgui = findClickGui() or clickgui
 			applyPatch()
-			if not menuOpened and clickgui then clickgui.Visible = false end
 		end)
 	end
 end)
 
--- 7. Реакция на старт/конец катки
-pcall(function()
-	workspace:GetAttributeChangedSignal('MatchState'):Connect(function()
-		log('MatchState:', workspace:GetAttribute('MatchState'))
-		task.wait(1.5)
-		pcall(enforceSingleGui)
-		pcall(applyPatch)
-	end)
+-- 8. Новая катка: перевзводим дефолт
+workspace:GetAttributeChangedSignal('MatchState'):Connect(function()
+	task.wait(1.5)
+	armed = {}
+	guardUntil = os.clock() + 15
+	pcall(function() solo(); clickgui = findClickGui() or clickgui; applyPatch(); setupModules() end)
 end)
 
 log('ГОТОВО')
