@@ -22,6 +22,7 @@ end
 local HttpService = game:GetService('HttpService')
 local CoreGui = game:GetService('CoreGui')
 local UIS = game:GetService('UserInputService')
+local RunService = game:GetService('RunService')
 local plr = game:GetService('Players').LocalPlayer
 local PlayerGui = plr:FindFirstChildOfClass('PlayerGui')
 local rawHttpGet = game.HttpGet
@@ -231,27 +232,24 @@ local function ensureFlyBind()
 end
 
 -- 5. Свои модули
-local jumpCon, sprintTask, shiftCon, sprintOn
+local jumpCon, speedCon
+local SPEED = 24
 
 local function hum()
 	local c = plr.Character
 	return c and c:FindFirstChildOfClass('Humanoid')
 end
 
-local function sprintCtl()
-	local bw = getgenv().bedwars or (vape.Libraries and vape.Libraries.bedwars)
-	return bw and bw.SprintController
-end
-
-local function restore()
-	local s = sprintCtl()
-	if s then pcall(s.startSprinting, s) end
+local function flying()
+	local fly = vape.Modules.Fly
+	return fly and fly.Enabled
 end
 
 local function makeInfJump(cheats)
-	cheats:CreateModule({ Name = 'Infinite Jump', Tooltip = 'Прыжок в воздухе, пока включено', Function = function(cb)
+	cheats:CreateModule({ Name = 'Infinite Jump', Tooltip = 'Прыжок в воздухе, пока включено (не мешает Fly)', Function = function(cb)
 		if cb then
 			jumpCon = UIS.JumpRequest:Connect(function()
+				if flying() then return end
 				local h = hum()
 				if h then h:ChangeState(Enum.HumanoidStateType.Jumping) end
 			end)
@@ -262,29 +260,22 @@ local function makeInfJump(cheats)
 end
 
 local function makeSpeed(cheats)
-	cheats:CreateModule({ Name = 'Speed', Tooltip = 'Постоянный спринт. Shift сбил — вернётся сам', Function = function(cb)
+	cheats:CreateModule({ Name = 'Speed', Tooltip = 'Постоянный бег на скорости спринта', Function = function(cb)
 		if cb then
-			sprintOn = true
-			restore()
-			sprintTask = task.spawn(function()
-				while sprintOn do
-					task.wait(0.1)
-					local fly = vape.Modules.Fly
-					if fly and fly.Enabled then continue end
-					local s = sprintCtl()
-					if s and hum() and (not s.sprinting or not s.isSprinting) then restore() end
+			speedCon = RunService.Stepped:Connect(function()
+				local h = hum()
+				if not h then return end
+				if flying() then
+					if h.WalkSpeed == SPEED then h.WalkSpeed = 16 end
+					return
 				end
+				if h.WalkSpeed < SPEED then h.WalkSpeed = SPEED end
 			end)
-			shiftCon = UIS.InputBegan:Connect(function(i, gp)
-				if gp or (i.KeyCode ~= Enum.KeyCode.LeftShift and i.KeyCode ~= Enum.KeyCode.RightShift) then return end
-				task.delay(0.1, function() if sprintOn then restore() end end)
-			end)
-		else
-			sprintOn = false
-			if sprintTask then task.cancel(sprintTask); sprintTask = nil end
-			if shiftCon then shiftCon:Disconnect(); shiftCon = nil end
-			local s = sprintCtl()
-			if s then pcall(s.stopSprinting, s) end
+		elseif speedCon then
+			speedCon:Disconnect()
+			speedCon = nil
+			local h = hum()
+			if h then pcall(function() h.WalkSpeed = 16 end) end
 		end
 	end })
 end
@@ -321,7 +312,6 @@ local function armOnce()
 	end
 end
 
--- гасим всё, чего нет в списке
 local function prune()
 	local al = allowedSet()
 	for k, m in pairs(vape.Modules) do
