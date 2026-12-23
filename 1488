@@ -19,9 +19,8 @@ local wanted = {
 	'Killaura', 'ESP', 'Health', 'Fly', 'Speed', 'Infinite Jump',
 	'HitBoxes', 'Disabler',
 	'Reach', 'NoFall', 'Criticals',
-	'Long Reach',
 }
-local forceOn = { 'Killaura', 'ESP', 'Health', 'Infinite Jump', 'Speed', 'HitBoxes', 'Disabler', 'Reach', 'NoFall', 'Long Reach' }
+local forceOn = { 'Killaura', 'ESP', 'Health', 'Infinite Jump', 'Speed', 'HitBoxes', 'Disabler', 'Reach', 'NoFall' }
 
 local function norm(s) return (tostring(s):lower():gsub('[^%w]', '')) end
 
@@ -36,8 +35,7 @@ local HttpService = game:GetService('HttpService')
 local CoreGui = game:GetService('CoreGui')
 local UIS = game:GetService('UserInputService')
 local RunService = game:GetService('RunService')
-local Players = game:GetService('Players')
-local plr = Players.LocalPlayer
+local plr = game:GetService('Players').LocalPlayer
 local PlayerGui = plr:FindFirstChildOfClass('PlayerGui')
 local rawHttpGet = game.HttpGet
 local busy = false
@@ -306,96 +304,6 @@ local function makeSpeed(cheats)
 	end })
 end
 
--- 5.5 Killaura: выкручиваем радиус и добиваем дистанцию рывком
-local RADIUS = 60   -- до какой дистанции вообще дёргаемся
-local SAFE = 14     -- ближе этого не дёргаемся, там и так достаёт
-local snapping = false
-
-local function boostKaura()
-	local k = vape.Modules.Killaura
-	if not (k and k.Settings) then return end
-	for name, s in pairs(k.Settings) do
-		local n = norm(name)
-		if s and type(s.Value) == 'number' and (n == 'range' or n == 'distance' or n == 'reach') then
-			pcall(function() s.Value = math.max(s.Value, 30) end)
-		end
-	end
-end
-
-local function nearest()
-	local char = plr.Character
-	local hrp = char and char:FindFirstChild('HumanoidRootPart')
-	if not hrp then return end
-	local best, bestD
-	for _, p in ipairs(Players:GetPlayers()) do
-		if p ~= plr then
-			local c = p.Character
-			local h = c and c:FindFirstChildOfClass('Humanoid')
-			local r = c and c:FindFirstChild('HumanoidRootPart')
-			if h and r and h.Health > 0 then
-				local d = (r.Position - hrp.Position).Magnitude
-				if d <= RADIUS and (not bestD or d < bestD) then best, bestD = r, d end
-			end
-		end
-	end
-	return best, bestD
-end
-
-local function swing()
-	local tool = plr.Character and plr.Character:FindFirstChildOfClass('Tool')
-	if tool then
-		pcall(function() tool:Activate() end)
-		return
-	end
-	local cam = workspace.CurrentCamera
-	if not cam then return end
-	local c = cam.ViewportSize / 2
-	pcall(function()
-		VirtualInputManager:SendMouseButtonEvent(c.X, c.Y, 0, true, game, 1)
-		VirtualInputManager:SendMouseButtonEvent(c.X, c.Y, 0, false, game, 1)
-	end)
-end
-
-local function snapHit(target)
-	local char = plr.Character
-	local hrp = char and char:FindFirstChild('HumanoidRootPart')
-	local h = hum()
-	if not hrp or not h then return end
-	local savedCF, savedVel = hrp.CFrame, hrp.AssemblyLinearVelocity
-	local dir = hrp.Position - target.Position
-	dir = dir.Magnitude > 0.01 and dir.Unit or Vector3.new(0, 0, 1)
-	hrp.CFrame = CFrame.lookAt(target.Position + dir * 3 + Vector3.new(0, 1.5, 0), target.Position)
-	task.wait(0.12)
-	swing()
-	task.wait(0.06)
-	hrp.CFrame = savedCF
-	hrp.AssemblyLinearVelocity = savedVel
-end
-
-local reachCon
-local function makeLongReach(cheats)
-	cheats:CreateModule({ Name = 'Long Reach', Tooltip = 'Рывок к цели и удар далеко за реальной дистанцией', Function = function(cb)
-		if cb then
-			reachCon = RunService.Heartbeat:Connect(function()
-				if snapping or flying() then return end
-				local k = vape.Modules.Killaura
-				if not (k and k.Enabled) then return end
-				local h = hum()
-				if not h or h.Health <= 0 or h.Sit then return end
-				local target, d = nearest()
-				if not target or not d or d <= SAFE then return end
-				snapping = true
-				pcall(snapHit, target)
-				task.wait(0.15)
-				snapping = false
-			end)
-		elseif reachCon then
-			reachCon:Disconnect()
-			reachCon = nil
-		end
-	end })
-end
-
 local function setEnabled(m, want)
 	task.spawn(function()
 		for _ = 1, 10 do
@@ -443,9 +351,8 @@ local function setupModules()
 
 	if not vape.Modules['Infinite Jump'] then makeInfJump(cheats) end
 	if not vape.Modules.Speed then makeSpeed(cheats) end
-	if not vape.Modules['Long Reach'] then makeLongReach(cheats) end
 
-	for _, n in {'Speed','Infinite Jump','Long Reach'} do
+	for _, n in {'Speed','Infinite Jump'} do
 		local live = vape.Modules[n]
 		local target = live and live.Object
 		for _, o in cheats.Object.Children:GetChildren() do
@@ -481,7 +388,6 @@ local function applyPatch()
 	end
 
 	ensureFlyBind()
-	pcall(boostKaura)
 	armOnce()
 	prune()
 
